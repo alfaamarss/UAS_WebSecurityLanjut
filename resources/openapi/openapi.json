@@ -1,0 +1,320 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "CampusConnect Secure REST API",
+    "version": "1.0.0",
+    "description": "Dokumentasi Interaktif Swagger UI untuk prototype **CampusConnect** (Web Security Lanjut — Pertemuan 15 / UAS Pertemuan 16).\n\n### Cara Uji Cepat di Swagger:\n1. Jalankan **POST /api/auth/login** (pilih contoh akun Mahasiswa A, Dosen A, atau Admin).\n2. Salin nilai `data.token` dari response.\n3. Klik tombol **Authorize** di kanan atas, lalu masukkan token (cukup tempel tokennya, tanpa kata `Bearer`).\n4. Uji seluruh endpoint profil, nilai, dokumen, Mass Assignment (`422`), dan IDOR (`403`)."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Current Local Server"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "Sanctum Personal Access Token",
+        "description": "Tempel token Sanctum dari POST /api/auth/login (contoh: `1|cc_...`)."
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string", "example": "Forbidden." },
+          "correlation_id": { "type": "string", "format": "uuid" }
+        }
+      },
+      "ValidationErrorResponse": {
+        "type": "object",
+        "properties": {
+          "message": { "type": "string", "example": "The given data was invalid." },
+          "errors": { "type": "object" },
+          "correlation_id": { "type": "string", "format": "uuid" }
+        }
+      }
+    }
+  },
+  "tags": [
+    { "name": "1. Auth", "description": "Login (Argon2id + Sanctum) & Logout (Revoke Token / Invalidate Session)" },
+    { "name": "2. Profile", "description": "Profil pengguna dengan strict allowlist DTO (anti Mass Assignment)" },
+    { "name": "3. Grades", "description": "Data akademik & nilai dengan Scoped Query, GradePolicy (PEP/PDP), & AuditLogger" },
+    { "name": "4. Documents", "description": "Upload & download dokumen privat (UUID di disk local + DocumentPolicy)" }
+  ],
+  "paths": {
+    "/api/auth/login": {
+      "post": {
+        "tags": ["1. Auth"],
+        "summary": "Login & Terbitkan Token Sanctum",
+        "description": "Dilindungi `throttle:auth` (maks 5 percobaan/menit per email+IP) dan hashing Argon2id.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password"],
+                "properties": {
+                  "email": { "type": "string", "format": "email" },
+                  "password": { "type": "string", "format": "password" },
+                  "device_name": { "type": "string" }
+                }
+              },
+              "examples": {
+                "Mahasiswa A": {
+                  "summary": "Login sebagai Mahasiswa A (Andi Pratama)",
+                  "value": {
+                    "email": "mahasiswa.a@campusconnect.ac.id",
+                    "password": "CampusConnect#2026",
+                    "device_name": "swagger-ui"
+                  }
+                },
+                "Dosen A": {
+                  "summary": "Login sebagai Dosen A (Pengampu IF401)",
+                  "value": {
+                    "email": "dosen.a@campusconnect.ac.id",
+                    "password": "CampusConnect#2026",
+                    "device_name": "swagger-ui"
+                  }
+                },
+                "Admin": {
+                  "summary": "Login sebagai Admin Akademik",
+                  "value": {
+                    "email": "admin@campusconnect.ac.id",
+                    "password": "CampusConnect#2026",
+                    "device_name": "swagger-ui"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Login berhasil — mengembalikan UserResource (tanpa password) & Bearer token." },
+          "401": { "description": "Kredensial tidak valid." },
+          "422": { "description": "Validasi input gagal." },
+          "429": { "description": "Terlalu banyak percobaan login (rate limited)." }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["1. Auth"],
+        "summary": "Logout (Revoke Token & Invalidate Session)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Token berhasil dicabut; request selanjutnya dengan token lama ditolak 401." },
+          "401": { "description": "Unauthenticated." }
+        }
+      }
+    },
+    "/api/profile": {
+      "get": {
+        "tags": ["2. Profile"],
+        "summary": "Lihat Profil Pengguna Saat Ini",
+        "description": "Menggunakan `UserResource` (Response DTO) agar `password`, `remember_token`, dan `is_admin` tidak pernah terkirim.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Profil pengguna berhasil diambil." },
+          "401": { "description": "Unauthenticated." }
+        }
+      },
+      "patch": {
+        "tags": ["2. Profile"],
+        "summary": "Perbarui Profil (Uji Allowlist & Anti Mass Assignment)",
+        "description": "Hanya menerima `name` dan `phone` melalui `ProfileUpdateDTO`. Field `role`, `is_admin`, dan `status` ditolak `422`.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": { "type": "string" },
+                  "phone": { "type": "string" },
+                  "role": { "type": "string", "description": "Terlarang — hanya untuk uji Mass Assignment" },
+                  "is_admin": { "type": "boolean", "description": "Terlarang — hanya untuk uji Mass Assignment" }
+                }
+              },
+              "examples": {
+                "Update Valid": {
+                  "summary": "Update normal (allowlist name & phone -> 200 OK)",
+                  "value": {
+                    "name": "Andi Pratama Updated",
+                    "phone": "081299998888"
+                  }
+                },
+                "Uji Serangan Mass Assignment": {
+                  "summary": "Kirim role: admin & is_admin: true (harus ditolak 422)",
+                  "value": {
+                    "name": "Hacker",
+                    "role": "admin",
+                    "is_admin": true,
+                    "status": "suspended"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Profil berhasil diperbarui." },
+          "422": { "description": "Field terlarang (Mass Assignment) atau validasi ditolak." }
+        }
+      }
+    },
+    "/api/grades": {
+      "get": {
+        "tags": ["3. Grades"],
+        "summary": "Daftar Nilai Ter-Scope Sesuai Peran",
+        "description": "Mahasiswa hanya melihat nilainya sendiri (`student_id = auth()->id()`); Dosen hanya melihat kelas yang diampu.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Daftar nilai sesuai cakupan peran." },
+          "401": { "description": "Unauthenticated." }
+        }
+      }
+    },
+    "/api/grades/{grade}": {
+      "get": {
+        "tags": ["3. Grades"],
+        "summary": "Detail Nilai (Uji BOLA / IDOR)",
+        "description": "Dilindungi `GradePolicy::view`. Uji sebagai Mahasiswa A dengan `grade = 2` (milik Mahasiswa B) untuk membuktikan penolakan `403 Forbidden`.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "grade",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "default": 2 },
+            "description": "ID nilai (1 = Mahasiswa A periode buka, 2 = Mahasiswa B kelas Dosen B, 3 = Mahasiswa A periode tutup)"
+          }
+        ],
+        "responses": {
+          "200": { "description": "Detail nilai berhasil diambil." },
+          "403": { "description": "Forbidden — bukan pemilik nilai atau bukan dosen pengampu." },
+          "404": { "description": "Resource not found (tanpa stack trace)." }
+        }
+      },
+      "patch": {
+        "tags": ["3. Grades"],
+        "summary": "Ubah Nilai (Khusus Dosen Pengampu & Periode Aktif + AuditLogger)",
+        "description": "Dilindungi `GradePolicy::update`. Uji sebagai Dosen A:\n- `grade = 1`: **200 OK** (kelas IF401 & periode aktif) + tercatat di `audit_logs`.\n- `grade = 2`: **403 Forbidden** (kelas Dosen B).\n- `grade = 3`: **403 Forbidden** (periode input nilai tertutup).",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "grade",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "default": 1 }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["score"],
+                "properties": {
+                  "score": { "type": "number", "minimum": 0, "maximum": 100 },
+                  "letter_grade": { "type": "string", "enum": ["A", "A-", "B+", "B", "B-", "C+", "C", "D", "E"] },
+                  "notes": { "type": "string" }
+                }
+              },
+              "example": {
+                "score": 92.5,
+                "notes": "Nilai akhir setelah UAS (diuji via Swagger)"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "Nilai diperbarui & audit log tercatat." },
+          "403": { "description": "Forbidden — bukan dosen pengampu atau periode tertutup." },
+          "422": { "description": "Validasi skor gagal." }
+        }
+      }
+    },
+    "/api/documents": {
+      "get": {
+        "tags": ["4. Documents"],
+        "summary": "Daftar Dokumen Ter-Scope",
+        "description": "Mahasiswa hanya melihat dokumen miliknya sendiri; Admin dapat melihat seluruh dokumen.",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Daftar dokumen berhasil diambil." }
+        }
+      },
+      "post": {
+        "tags": ["4. Documents"],
+        "summary": "Upload Dokumen Privat (pdf, jpg, png — Maks 2 MB)",
+        "description": "Dilindungi `throttle:upload` (10/m), validasi ekstensi & real MIME (`fileinfo`), disimpan dengan nama UUID di disk `local` (`storage/app/private/documents/`). Coba upload file `.php` untuk membuktikan penolakan `422`.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": ["title", "file"],
+                "properties": {
+                  "title": { "type": "string", "example": "Sertifikat Prestasi" },
+                  "file": { "type": "string", "format": "binary" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Dokumen tersimpan dengan nama UUID di private storage." },
+          "422": { "description": "Ekstensi/MIME terlarang (mis. .php) atau ukuran > 2 MB." }
+        }
+      }
+    },
+    "/api/documents/{document}": {
+      "get": {
+        "tags": ["4. Documents"],
+        "summary": "Lihat Metadata Dokumen",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "document",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "default": 1 }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Metadata dokumen (tanpa storage_path internal)." },
+          "403": { "description": "Forbidden — bukan pemilik dokumen." }
+        }
+      }
+    },
+    "/api/documents/{document}/download": {
+      "get": {
+        "tags": ["4. Documents"],
+        "summary": "Download Dokumen Privat (Dilindungi DocumentPolicy)",
+        "description": "Hanya pemilik dokumen atau Admin yang dapat mengunduh. Uji sebagai Mahasiswa A dengan `document = 2` (milik Mahasiswa B) -> `403 Forbidden`.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "document",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "default": 2 }
+          }
+        ],
+        "responses": {
+          "200": { "description": "File binary stream dengan header X-Content-Type-Options: nosniff." },
+          "403": { "description": "Forbidden — bukan pemilik dokumen atau admin." },
+          "404": { "description": "Dokumen tidak ditemukan." }
+        }
+      }
+    }
+  }
+}
